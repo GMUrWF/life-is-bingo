@@ -1,0 +1,60 @@
+rules_version = '2';
+service cloud.firestore {
+ match /databases/{database}/documents {
+  function signed() { return request.auth != null; }
+  function self(u) { return signed() && request.auth.uid == u; }
+  function member(g) { return signed() && exists(/databases/$(database)/documents/groups/$(g)/members/$(request.auth.uid)); }
+  function owner(g) { return signed() && get(/databases/$(database)/documents/groups/$(g)).data.owner == request.auth.uid; }
+  function ownerAfter(g) { return signed() && getAfter(/databases/$(database)/documents/groups/$(g)).data.owner == request.auth.uid; }
+  function text(v,n) { return v is string && v.size() <= n; }
+  match /invites/{code} {
+   allow get: if signed();
+   allow list: if false;
+   allow create: if signed() && request.resource.data.keys().hasOnly(['gid','owner']) && request.resource.data.owner == request.auth.uid && ownerAfter(request.resource.data.gid) && code.matches('^[0-9A-F]{32}$') && getAfter(/databases/$(database)/documents/groups/$(request.resource.data.gid)).data.invite == code;
+   allow delete: if owner(resource.data.gid);
+   allow update: if false;
+  }
+  match /users/{u}/memberships/{g} {
+   allow read, delete: if self(u);
+   allow create, update: if self(u) && request.resource.data.keys().hasOnly(['gid']) && request.resource.data.gid == g && existsAfter(/databases/$(database)/documents/groups/$(g)/members/$(u));
+  }
+  match /users/{u}/groups/{g}/years/{y} {
+   allow read: if self(u);
+   allow create, update: if self(u) && member(g) && request.resource.data.keys().hasOnly(['board']);
+   allow delete: if self(u);
+  }
+  match /groups/{g} {
+   allow get: if member(g);
+   allow list: if false;
+   allow create: if signed() && request.resource.data.keys().hasOnly(['name','owner','invite']) && request.resource.data.owner == request.auth.uid && text(request.resource.data.name,60) && request.resource.data.invite.matches('^[0-9A-F]{32}$');
+   allow update: if owner(g) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','invite']) && text(request.resource.data.name,60) && request.resource.data.invite.matches('^[0-9A-F]{32}$');
+   allow delete: if false;
+   match /members/{u} {
+    allow read: if member(g);
+    allow create: if self(u) && request.resource.data.keys().hasOnly(['name','invite']) && text(request.resource.data.name,40) && (ownerAfter(g) || (request.resource.data.invite.matches('^[0-9A-F]{32}$') && get(/databases/$(database)/documents/invites/$(request.resource.data.invite)).data.gid == g));
+    allow update: if self(u) && member(g) && request.resource.data.keys().hasOnly(['name','invite']) && text(request.resource.data.name,40);
+    allow delete: if (owner(g) || self(u)) && get(/databases/$(database)/documents/groups/$(g)).data.owner != u;
+   }
+   match /years/{y}/boards/{u} {
+    allow read: if member(g);
+    allow create, update: if self(u) && member(g) && request.resource.data.keys().hasOnly(['name','theme','pattern','intro','year','goals','done','bingo','winning','monthly','updated']) && request.resource.data.goals is list && request.resource.data.goals.size() == 25;
+    allow delete: if self(u) && member(g);
+   }
+   match /years/{y}/posts/{id} {
+    allow read: if member(g);
+    allow create: if member(g) && request.resource.data.keys().hasOnly(['author','name','text','kind','created']) && request.resource.data.author == request.auth.uid && text(request.resource.data.name,40) && text(request.resource.data.text,3000) && text(request.resource.data.kind,30) && request.resource.data.created is number;
+    allow delete: if member(g) && (self(resource.data.author) || owner(g));
+   }
+   match /years/{y}/comments/{id} {
+    allow read: if member(g);
+    allow create: if member(g) && request.resource.data.keys().hasOnly(['author','name','text','postId','created']) && request.resource.data.author == request.auth.uid && text(request.resource.data.name,40) && text(request.resource.data.text,1000) && exists(/databases/$(database)/documents/groups/$(g)/years/$(y)/posts/$(request.resource.data.postId));
+    allow delete: if member(g) && (self(resource.data.author) || owner(g));
+   }
+   match /years/{y}/reactions/{id} {
+    allow read: if member(g);
+    allow create: if member(g) && request.resource.data.keys().hasOnly(['author','postId']) && request.resource.data.author == request.auth.uid && id == request.resource.data.postId + '_' + request.auth.uid && exists(/databases/$(database)/documents/groups/$(g)/years/$(y)/posts/$(request.resource.data.postId));
+    allow delete: if member(g) && self(resource.data.author);
+   }
+  }
+ }
+}
