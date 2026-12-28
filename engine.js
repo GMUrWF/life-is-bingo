@@ -56,6 +56,10 @@ export function stats(board,cutoff=today()){
   const winning=lines.filter(l=>l.every(n=>statuses[n].done));
   return {statuses,done,winning,bingo:winning.length,rate:Math.round(done/25*100),set:board.goals.filter(Boolean).length};
 }
+export function newWinningLines(previous,current){
+  const seen=new Set((previous||[]).map(line=>line.join(',')));
+  return (current||[]).filter(line=>!seen.has(line.join(',')));
+}
 export function monthStats(board,m,cutoff=monthEnd(board.year,m)){
   const y=board.year,end=monthEnd(y,m),start=y+'-'+String(m).padStart(2,'0')+'-01',actualEnd=end<cutoff?end:cutoff;
   const before=dateString(dayAdd(date(start),-1));

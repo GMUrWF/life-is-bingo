@@ -1,4 +1,4 @@
-import {lines,cats,periods,types,uid,today,monthEnd,emptyBoard,newGoal,periodStats,status,stats,monthStats,publicBoard,sanitizeBoard,demoBoard,clamp} from './engine.js';
+import {lines,cats,periods,types,uid,today,monthEnd,emptyBoard,newGoal,periodStats,status,stats,monthStats,publicBoard,sanitizeBoard,demoBoard,clamp,newWinningLines} from './engine.js';
 import * as Cloud from './cloud.js';
 const $=s=>document.querySelector(s), app=$('#app'), modal=$('#modal');
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -17,15 +17,70 @@ function localSave(){try{local.year=year;localStorage.setItem(storage,JSON.strin
 localSave();
 const nav=[['home','⌂','홈'],['bingo','▦','내 빙고'],['members','♧','팀원'],['monthly','▤','월별 정산'],['feed','♡','피드'],['report','◔','연간 결산'],['settings','⚙','설정']];
 function notify(s){let el=$('#toast');el.textContent=s;el.style.display='block';clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.style.display='none',3300)}
+// UI-only celebration state: separate from the board and Firebase records.
+const celebrationStorage='ongi-bingo-celebrations-v1';
+let celebrationSeen={};
+try{const saved=JSON.parse(localStorage.getItem(celebrationStorage)||'{}');if(saved&&typeof saved==='object'&&!Array.isArray(saved))celebrationSeen=saved}catch{}
+let celebrationOverlay=null,celebrationTimer=0,celebrationFrame=0;
+function celebrateBingo(count,total,preview=false){
+ if(celebrationOverlay){celebrationOverlay.remove();clearTimeout(celebrationTimer)}
+ if(!document.getElementById('bingo-celebration-style')){
+   const style=document.createElement('style');style.id='bingo-celebration-style';
+   style.textContent=`
+   .bingo-celebration{position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:0;overflow:hidden;background:transparent;pointer-events:none;z-index:2147483647;box-sizing:border-box}
+   .bingo-celebration::backdrop{background:transparent;pointer-events:none}
+   .bingo-celebration-card{position:absolute;left:50%;top:clamp(30px,13vh,128px);transform:translateX(-50%);width:max-content;max-width:calc(100% - 36px);box-sizing:border-box;text-align:center;border:1px solid #dce6d8;border-radius:23px;background:#fffefa;color:#344b3b;box-shadow:0 10px 45px #233b3450;padding:21px 25px;animation:bingo-pop 2.65s both}
+   .bingo-celebration-card strong{display:block;font-size:clamp(26px,7vw,42px);font-weight:800;line-height:1.15;letter-spacing:.035em;color:var(--celebration-theme,#557b61)}
+   .bingo-celebration-card span{display:block;font-size:14px;margin-top:7px;font-weight:600;line-height:1.5}
+   .bingo-celebration-piece{position:absolute;display:block;left:0;top:0;will-change:transform,opacity;pointer-events:none}
+   @keyframes bingo-pop{0%{opacity:0;transform:translate(-50%,-12px) scale(.84)}12%{opacity:1;transform:translate(-50%,0) scale(1.04)}23%,82%{opacity:1;transform:translate(-50%,0) scale(1)}100%{opacity:0;transform:translate(-50%,-8px) scale(.98)}}
+   @media(prefers-reduced-motion:reduce){.bingo-celebration-card{animation:none}.bingo-celebration-piece{display:none}}
+   `;
+   document.head.append(style);
+ }
+ const overlay=document.createElement('div');overlay.className='bingo-celebration';overlay.style.setProperty('--celebration-theme',safeColor(board.theme));
+ const card=document.createElement('div');card.className='bingo-celebration-card';card.setAttribute('role','status');card.setAttribute('aria-live','polite');
+ const heading=document.createElement('strong');heading.textContent=total===12&&!preview?'ALL BINGO!':'BINGO!';
+ const detail=document.createElement('span');detail.textContent=preview?'빵빠레 효과 미리보기':count+'줄 완성! 축하해요! · 총 '+total+'줄';
+ card.append(heading,detail);overlay.append(card);
+ // A manual popover sits above the existing native goal dialog without blocking clicks.
+ document.body.append(overlay);
+ if(typeof overlay.showPopover==='function'){try{overlay.setAttribute('popover','manual');overlay.showPopover()}catch{overlay.removeAttribute('popover');if(modal.open)modal.append(overlay)}}else if(modal.open)modal.append(overlay);
+ celebrationOverlay=overlay;
+ const reduced=window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+ if(!reduced&&typeof Element.prototype.animate==='function'){
+   const w=window.innerWidth,h=window.innerHeight,palette=[safeColor(board.theme),'#e8b66b','#f1a8ad','#95baaf','#acacd8','#7aa7ca','#f4dca4'];
+   const particles=Math.min(130,70+count*12);
+   for(let j=0;j<particles;j++){
+     const piece=document.createElement('i'),fromLeft=j%2===0,size=5+Math.random()*7,x=fromLeft?w*.06:w*.94,y=h*(.48+Math.random()*.2),endX=w*(.05+Math.random()*.9),apexX=x+(endX-x)*.7,apexY=Math.max(-40,y-h*(.42+Math.random()*.55)),endY=h+50,spin=(Math.random()-.5)*1500;
+     piece.className='bingo-celebration-piece';piece.setAttribute('aria-hidden','true');piece.style.cssText='width:'+size+'px;height:'+(j%4===0?size:size*.53)+'px;border-radius:'+(j%4===0?'50%':'1.5px')+';background:'+palette[j%palette.length];overlay.append(piece);
+     const pos=(xx,yy,r)=>'translate3d('+xx+'px,'+yy+'px,0) rotate('+r+'deg)';
+     piece.animate([{transform:pos(x,y,0),opacity:1},{transform:pos(apexX,apexY,spin*.45),offset:.36,opacity:1,easing:'cubic-bezier(.35,0,.75,.7)'},{transform:pos(endX,endY,spin),opacity:0}],{duration:1600+Math.random()*850,delay:Math.random()*100,easing:'linear',fill:'both'});
+   }
+ }
+ celebrationTimer=setTimeout(()=>{overlay.remove();if(celebrationOverlay===overlay)celebrationOverlay=null},2700);
+}
+function trackBingoCelebration(allow=true){
+ if(!board||board.year!==year)return;
+ const scope=JSON.stringify(group&&user?['group',user.uid,group.id,year]:['local',year]);
+ const current=stats(board,cutoff()).winning;
+ const previous=celebrationSeen[scope];
+ const newly=Array.isArray(previous)&&previous.every(Array.isArray)?newWinningLines(previous,current):[];
+ if(JSON.stringify(previous)!==JSON.stringify(current)){
+   celebrationSeen[scope]=current;
+   try{localStorage.setItem(celebrationStorage,JSON.stringify(celebrationSeen))}catch{}
+ }
+ if(allow&&newly.length){cancelAnimationFrame(celebrationFrame);celebrationFrame=requestAnimationFrame(()=>celebrateBingo(newly.length,current.length))}
+}
 function err(e){console.error(e);notify('오류: '+(e?.message||e))}
 function setView(v){view=v;swap=-1;selectedMember=null;render();window.scrollTo({top:0,behavior:'instant'})}
-function save({quiet=false}={}){
+function save({quiet=false,celebrate=true}={}){
   board.updated=new Date().toISOString();
   if(group&&user){
     const gid=group.id,copy=structuredClone(board);hadOwn=true;pendingWrites++;syncing=true;writeError='';
     saveQueue=saveQueue.catch(()=>{}).then(()=>Cloud.saveBoard(gid,copy)).then(()=>{if(!quiet)notify('모임에 저장했어요.')}).catch(e=>{writeError='클라우드 저장 실패: '+e.message;err(e)}).finally(()=>{pendingWrites--;syncing=!!pendingWrites;render()});
   }else{local.years[year]=board;localSave();if(!quiet)notify('저장했어요.')}
-  render();
+  render({celebrate});
 }
 const isGroup=()=>!!(group&&user);
 const memberOf=id=>members.find(m=>m.id===id);
@@ -101,12 +156,13 @@ function feed(){
  const mine=(isGroup()?user.uid:'local'),data=[...currentFeed()].sort((a,b)=>b.created-a.created);
  return title('ACTIVITY FEED','우리의 작은 성취들','서로의 실천에 응원을 남겨요.')+(!isGroup()?'<div class="banner">현재는 브라우저 안에서만 기록됩니다. 실제 팀원과 공유하려면 모임을 연결해 주세요.</div>':'')+'<div class="split"><div class="stack"><div class="panel"><form id="post-form" class="fields"><label class="field">새로운 기록<textarea name="text" maxlength="3000" required placeholder="오늘의 작은 성취를 나눠 보세요."></textarea></label><div class="between"><select name="kind" class="inline-input"><option>일상</option><option>실천 기록</option><option>목표 달성</option><option>빙고 완성</option><option>월별 정산</option></select><button type="submit" class="primary">글 남기기</button></div></form></div>'+data.map(p=>{const rs=getReactions().filter(r=>r.postId===p.id),liked=rs.some(r=>r.author===mine),cs=getComments().filter(c=>c.postId===p.id).sort((a,b)=>a.created-b.created),open=openedComments.has(p.id);return '<article class="feed-card"><div class="feed-meta">'+avatar(memberOf(p.author)?.name||p.name)+'<div class="grow"><strong>'+esc(memberOf(p.author)?.name||p.name)+'</strong><div class="hint">'+new Date(p.created).toLocaleDateString('ko-KR')+' · '+esc(p.kind)+'</div></div>'+(mine===p.author||group?.owner===mine?'<button class="ghost danger small" data-act="delete-post" data-id="'+esc(p.id)+'">삭제</button>':'')+'</div><p class="note">'+esc(p.text)+'</p><div class="feed-actions"><button data-act="react" data-id="'+esc(p.id)+'" style="'+(liked?'color:#b95368':'')+'">'+(liked?'♥':'♡')+' '+rs.length+'</button><button data-act="comments" data-id="'+esc(p.id)+'">댓글 '+cs.length+'</button></div>'+(open?'<div class="stack">'+cs.map(c=>'<div class="comment"><div class="between"><strong class="small">'+esc(memberOf(c.author)?.name||c.name)+'</strong>'+(mine===c.author||group?.owner===mine?'<button class="ghost danger small" data-act="delete-comment" data-id="'+esc(c.id)+'">삭제</button>':'')+'</div><p class="note small">'+esc(c.text)+'</p></div>').join('')+'<form data-comment="'+esc(p.id)+'" class="row"><input class="grow" name="text" maxlength="1000" required placeholder="응원 댓글..."><button type="submit">등록</button></form></div>':'')+'</article>'}).join('')+(!data.length?'<div class="empty-state">첫 성취를 나눠 보세요!</div>':'')+'</div><div class="panel"><h2 class="headerline">함께하는 사람들</h2>'+allBoards().map(b=>'<div class="list-item">'+avatar(b.name,b.theme)+'<div class="grow"><strong>'+esc(b.name)+'</strong><div class="hint">'+b.done+'개 달성 · '+b.bingo+'줄</div></div></div>').join('')+'</div></div>';
 }
-function settings(){return title('SETTINGS','나만의 빙고 꾸미기','개인 디자인과 데이터, 모임을 관리하세요.')+'<div class="split"><div class="panel"><h2 class="headerline">프로필 · 디자인</h2><form id="profile-form" class="fields"><label class="field">닉네임<input name="name" maxlength="40" required value="'+esc(board.name)+'"></label><label class="field">한 줄 소개<input name="intro" maxlength="200" value="'+esc(board.intro)+'"></label><div class="form-row"><label class="field">테마 색상<input type="color" name="theme" value="'+safeColor(board.theme)+'"></label><label class="field">배경 무늬<select name="pattern">'+['dots','grid','plain'].map(p=>'<option value="'+p+'" '+(board.pattern===p?'selected':'')+'>'+({dots:'도트',grid:'격자',plain:'없음'}[p])+'</option>').join('')+'</select></label></div><button type="submit" class="primary">저장</button></form><div class="divider"></div><h2 class="headerline">미리보기</h2>'+boardHTML(board)+'</div><div class="stack"><div class="panel"><h2 class="headerline">모임 · 계정</h2><p class="hint">'+(isGroup()?'현재 모임: '+esc(group.name):Cloud.configured?'로그인 후 모임을 연결할 수 있어요.':'Firebase 설정 전 · 오프라인 로컬 모드')+'</p><div class="row section-gap">'+button('groups',isGroup()?'모임 전환 / 참여':'모임 연결')+(isGroup()?button('group-manage','모임 관리'):'')+(user?button('logout','로그아웃'):'')+'</div></div><div class="panel"><h2 class="headerline">데이터 관리</h2><div class="stack">'+button('export','현재 연도 JSON 백업')+button('import','JSON 불러오기')+button('png','빙고판 PNG 저장')+button('carry','다음 해로 미달성 목표 이월')+button('clear','현재 연도 모든 목표 비우기','class="danger"')+(!isGroup()?button('sample',local.sample?'예시 팀원 숨기기':'예시 팀원 표시'):'')+'</div><p class="hint section-gap">JSON에는 개인 기록과 비공개 목표도 포함됩니다. 다른 사람에게 공유하지 않도록 주의하세요.</p></div></div></div>'}
-function render(){
+function settings(){return title('SETTINGS','나만의 빙고 꾸미기','개인 디자인과 데이터, 모임을 관리하세요.')+'<div class="split"><div class="panel"><h2 class="headerline">프로필 · 디자인</h2><form id="profile-form" class="fields"><label class="field">닉네임<input name="name" maxlength="40" required value="'+esc(board.name)+'"></label><label class="field">한 줄 소개<input name="intro" maxlength="200" value="'+esc(board.intro)+'"></label><div class="form-row"><label class="field">테마 색상<input type="color" name="theme" value="'+safeColor(board.theme)+'"></label><label class="field">배경 무늬<select name="pattern">'+['dots','grid','plain'].map(p=>'<option value="'+p+'" '+(board.pattern===p?'selected':'')+'>'+({dots:'도트',grid:'격자',plain:'없음'}[p])+'</option>').join('')+'</select></label></div><button type="submit" class="primary">저장</button></form><div class="divider"></div><h2 class="headerline">미리보기</h2>'+boardHTML(board)+'<div class="row section-gap">'+button('preview-celebration','빵빠레 효과 미리보기')+'</div></div><div class="stack"><div class="panel"><h2 class="headerline">모임 · 계정</h2><p class="hint">'+(isGroup()?'현재 모임: '+esc(group.name):Cloud.configured?'로그인 후 모임을 연결할 수 있어요.':'Firebase 설정 전 · 오프라인 로컬 모드')+'</p><div class="row section-gap">'+button('groups',isGroup()?'모임 전환 / 참여':'모임 연결')+(isGroup()?button('group-manage','모임 관리'):'')+(user?button('logout','로그아웃'):'')+'</div></div><div class="panel"><h2 class="headerline">데이터 관리</h2><div class="stack">'+button('export','현재 연도 JSON 백업')+button('import','JSON 불러오기')+button('png','빙고판 PNG 저장')+button('carry','다음 해로 미달성 목표 이월')+button('clear','현재 연도 모든 목표 비우기','class="danger"')+(!isGroup()?button('sample',local.sample?'예시 팀원 숨기기':'예시 팀원 표시'):'')+'</div><p class="hint section-gap">JSON에는 개인 기록과 비공개 목표도 포함됩니다. 다른 사람에게 공유하지 않도록 주의하세요.</p></div></div></div>'}
+function render({celebrate=true}={}){
  let navHTML=nav.map(([v,i,n])=>'<button data-act="'+v+'" class="'+(view===v?'active':'')+'"><span class="navicon">'+i+'</span>'+n+'</button>').join('');
  let mobileNav=nav.map(([v,i,n])=>'<button data-act="'+v+'" class="'+(view===v?'active':'')+'"><span class="navicon">'+i+'</span>'+n+'</button>').join('');
  let body=({home,bingo,members:memberPage,monthly,feed,report,settings}[view]||home)();
  app.innerHTML='<div class="app"><aside class="side"><div class="brand"><div class="mark">✳</div><div><strong>온기</strong><span>우리의 연간 빙고</span></div></div><div class="group-tag"><span class="tiny muted">'+(isGroup()?'MY GROUP':local.sample?'DEMO GROUP':'PERSONAL SPACE')+'</span><strong>'+esc(group?.name||(local.sample?'우리의 작은 모임':'나의 빙고'))+'</strong><button data-act="groups" class="ghost small" style="padding:3px 0">모임 연결 / 전환 ↗</button></div><nav class="nav">'+navHTML+'</nav><div class="side-bottom"><div class="hint">'+(isGroup()?syncing?'저장 중…':writeError?'저장 실패':'● 모임 연결됨':'● 브라우저 자동저장')+'</div><button data-act="settings" class="row">'+avatar(board.name,board.theme)+'<span class="grow" style="text-align:left">'+esc(board.name)+'</span></button></div></aside><main class="content"><header class="top"><div class="crumb">'+esc(group?.name||'온기')+' / '+nav.find(n=>n[0]===view)?.[2]+'</div><div class="top-actions"><select id="year-select" aria-label="목표 연도">'+distinctYears().map(y=>'<option '+(year===y?'selected':'')+'>'+y+'</option>').join('')+'</select>'+button('groups',isGroup()?'모임':'모임 연결')+avatar(board.name,board.theme)+'</div></header>'+(writeError?'<div class="banner">'+esc(writeError)+' '+button('retry','다시 저장')+'</div>':'')+body+'</main><nav class="mobile-nav" style="grid-template-columns:repeat(7,1fr)">'+mobileNav+'</nav></div>';
+ trackBingoCelebration(celebrate);
 }
 function openModal(title,body){
  modal.innerHTML='<div class="modal-body"><div class="between"><h2>'+title+'</h2><button class="ghost icon-btn" data-act="close" aria-label="닫기">✕</button></div>'+body+'</div>';
@@ -195,8 +251,9 @@ async function refreshGroups(){if(user)groups=await Cloud.groupList();else group
 async function switchGroup(gid,nick){
  await saveQueue.catch(()=>{});unsubscribe();await refreshGroups();
  const g=groups.find(x=>x.id===gid);if(!g)throw Error('모임을 찾을 수 없거나 접근 권한이 없습니다.');
+ const own=await Cloud.getOwn(gid,year);
  group=g;members=[];boards=[];posts=[];comments=[];reactions=[];writeError='';selectedMember=null;
- const own=await Cloud.getOwn(gid,year);hadOwn=!!own;board=own?sanitizeBoard(own):emptyBoard(year,nick||user.email?.split('@')[0]||'나');
+ hadOwn=!!own;board=own?sanitizeBoard(own):emptyBoard(year,nick||user.email?.split('@')[0]||'나');
  unsub=Cloud.subscribe(gid,year,(kind,data,pending)=>{
    if(group?.id!==gid)return;
    if(kind==='group'&&data){group=data;groups=groups.map(x=>x.id===gid?data:x)}
@@ -216,12 +273,13 @@ async function changeYear(v){await saveQueue.catch(()=>{});year=Number(v);month=
 async function onAuth(u){user=u;cloudReady=true;try{if(u){await refreshGroups();if(new URL(location.href).searchParams.has('invite')||modal.open)showGroups();else if(groups.length===1&&!group)await switchGroup(groups[0].id)}else if(group)await localMode();render()}catch(e){err(e)}}
 function copyText(s){if(navigator.clipboard?.writeText)navigator.clipboard.writeText(s).then(()=>notify('복사했어요.')).catch(()=>prompt('텍스트를 복사하세요.',s));else prompt('텍스트를 복사하세요.',s)}
 function confirmClear(){if(confirm('현재 연도의 모든 목표와 기록을 삭제할까요? JSON 백업을 먼저 권장합니다.')){board.goals=Array(25).fill(null);board.reviews={};save()}}
-function swapCells(i,j){if(i===j)return;[board.goals[i],board.goals[j]]=[board.goals[j],board.goals[i]];swap=-1;save()}
+function swapCells(i,j){if(i===j)return;[board.goals[i],board.goals[j]]=[board.goals[j],board.goals[i]];swap=-1;save({celebrate:false})}
 async function handleAction(a,el){
  const id=el.dataset.id,i=Number(id),mine=(isGroup()?user.uid:'local');
  if(nav.some(n=>n[0]===a)){setView(a);return}
  switch(a){
  case 'close':close();break;
+ case 'preview-celebration':celebrateBingo(1,1,true);break;
  case 'goal':goalModal(i);break;
  case 'edit-goal':goalForm(i);break;
  case 'shared-goal':sharedGoal(i);break;
@@ -236,11 +294,11 @@ async function handleAction(a,el){
  case 'year':await changeYear(i);break;
  case 'png':await document.fonts.ready;png();break;
  case 'export':download(new Blob([JSON.stringify(board,null,2)],{type:'application/json'}),'ongi-bingo-'+year+'.json');break;
- case 'import':{const input=document.createElement('input');input.type='file';input.accept='.json,application/json';input.onchange=async()=>{try{const b=sanitizeBoard(JSON.parse(await input.files[0].text()));if(!confirm(b.year+'년 빙고를 불러옵니다. 해당 연도 기존 데이터가 덮어쓰기됩니다. 계속할까요?'))return;if(b.year!==year)await changeYear(b.year);board=b;save();notify('백업을 불러왔어요.')}catch(e){err(e)}};input.click();break}
+ case 'import':{const input=document.createElement('input');input.type='file';input.accept='.json,application/json';input.onchange=async()=>{try{const b=sanitizeBoard(JSON.parse(await input.files[0].text()));if(!confirm(b.year+'년 빙고를 불러옵니다. 해당 연도 기존 데이터가 덮어쓰기됩니다. 계속할까요?'))return;if(b.year!==year)await changeYear(b.year);board=b;save({celebrate:false});notify('백업을 불러왔어요.')}catch(e){err(e)}};input.click();break}
  case 'clear':confirmClear();break;
  case 'start-real':if(confirm('예시 목표를 지우고 빈 빙고판으로 시작할까요?')){local.sample=false;board=emptyBoard(year,board.name);save();setView('bingo')}break;
  case 'sample':local.sample=!local.sample;localSave();render();break;
- case 'carry':{if(year===2100){notify('지원하는 연도 범위를 초과합니다.');break}const old=structuredClone(board),next=year+1,name=board.name;const current=isGroup()?await Cloud.getOwn(group.id,next):local.years[next];if(current?.goals?.some(Boolean)&&!confirm(next+'년 빙고에 목표가 있습니다. 덮어쓸까요?'))break;await changeYear(next);board=emptyBoard(next,name);board.theme=old.theme;board.pattern=old.pattern;board.goals=old.goals.map(g=>g&&!status(g,old.year,cutoff()).done?{...g,id:uid(),records:[],waived:[]}:null);save();break}
+ case 'carry':{if(year===2100){notify('지원하는 연도 범위를 초과합니다.');break}const old=structuredClone(board),next=year+1,name=board.name;const current=isGroup()?await Cloud.getOwn(group.id,next):local.years[next];if(current?.goals?.some(Boolean)&&!confirm(next+'년 빙고에 목표가 있습니다. 덮어쓸까요?'))break;await changeYear(next);board=emptyBoard(next,name);board.theme=old.theme;board.pattern=old.pattern;board.goals=old.goals.map(g=>g&&!status(g,old.year,cutoff()).done?{...g,id:uid(),records:[],waived:[]}:null);save({celebrate:false});break}
  case 'groups':if(user)await refreshGroups();showGroups();break;
  case 'group-manage':groupManage();break;
  case 'switch-group':await switchGroup(id);break;
@@ -297,4 +355,7 @@ document.addEventListener('submit',async e=>{
  }catch(e){err(e)}finally{if(submit)submit.disabled=false}
 });
 render();
+let lastCelebrationDate=today();
+function checkCelebrationDate(){const t=today();if(t!==lastCelebrationDate&&!document.hidden){lastCelebrationDate=t;if(!modal.open)render();else trackBingoCelebration()}}
+document.addEventListener('visibilitychange',checkCelebrationDate);setInterval(checkCelebrationDate,60000);
 if(Cloud.configured)Cloud.init(onAuth).catch(e=>{cloudError=e.message;err(e)});
